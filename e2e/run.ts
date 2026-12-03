@@ -39,6 +39,8 @@ let started = false
 let child: ReturnType<typeof spawn> | undefined
 function cleanup() {
   child?.kill('SIGTERM')
+  for (const args of storageCleanup)
+    spawnSync('docker', args, { stdio: 'ignore' })
   if (started)
     spawnSync(
       'pg_ctl',
@@ -52,6 +54,43 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
     cleanup()
     process.exit(130)
   })
+// Starts the local Garage photo store (./start-storage.sh, needs Docker)
+// unless S3_ENDPOINT is already set, with a bucket used only by e2e runs.
+const storageContainer = 'wedding-picture-uploader-garage'
+let storageCleanup: string[][] = []
+async function imageStorage() {
+  if (process.env.S3_ENDPOINT) return {}
+  const docker = (...args: string[]) =>
+    spawnSync('docker', args).stdout?.toString().trim() ?? ''
+  const existed = docker('ps', '-aq', '-f', `name=^${storageContainer}$`) !== ''
+  const wasRunning =
+    docker('ps', '-q', '-f', `name=^${storageContainer}$`) !== ''
+  run(['./start-storage.sh'], {
+    ...process.env,
+    S3_PORT: String(await freePort()),
+    S3_BUCKET: 'wedding-picture-uploader-e2e'
+  })
+  if (!existed)
+    storageCleanup = [
+      ['rm', '-f', storageContainer],
+      ['volume', 'rm', `${storageContainer}-meta`, `${storageContainer}-data`]
+    ]
+  else if (!wasRunning) storageCleanup = [['stop', storageContainer]]
+  const port = docker('port', storageContainer, '3900/tcp').match(
+    /:(\d+)\s*$/m
+  )?.[1]
+  if (!port) throw new Error('Could not find the local Garage port.')
+  // The development-only key from .env.example and ./start-storage.sh.
+  return {
+    S3_ENDPOINT: `http://127.0.0.1:${port}`,
+    S3_REGION: 'garage',
+    S3_BUCKET: 'wedding-picture-uploader-e2e',
+    S3_ACCESS_KEY_ID: 'GK0000000000000000000000de',
+    S3_SECRET_ACCESS_KEY:
+      '00000000000000000000000000000000000000000000000000000000000000de'
+  }
+}
+
 let exitCode = 1
 try {
   let url = external
@@ -99,8 +138,12 @@ try {
     ])
     url = `postgres://postgres@127.0.0.1:${port}/${database}`
   }
-  const env = { ...process.env, [variable]: url, DATABASE_URL: url }
-  // PREPARE
+  const env = {
+    ...process.env,
+    [variable]: url,
+    DATABASE_URL: url,
+    ...(await imageStorage())
+  }
   child = spawn(
     'bunx',
     ['--no-install', 'playwright', 'test', ...process.argv.slice(2)],

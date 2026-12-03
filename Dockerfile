@@ -17,7 +17,8 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 COPY --from=dependencies --chown=bun:bun /app/node_modules ./node_modules
 COPY --from=build --chown=bun:bun /app/dist ./dist
 COPY --chown=bun:bun package.json ./
-COPY --chown=bun:bun scripts/serve.ts scripts/health.ts ./scripts/
+COPY --chown=bun:bun scripts/serve.ts scripts/health.ts scripts/copy-uploadthing-photos.ts ./scripts/
+COPY --chown=bun:bun src/server/photo-store.ts ./src/server/
 ARG WEDDING_PICTURE_UPLOADER_REVISION=development
 ENV WEDDING_PICTURE_UPLOADER_REVISION=${WEDDING_PICTURE_UPLOADER_REVISION}
 USER bun
