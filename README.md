@@ -28,17 +28,6 @@ Photos are stored in the app's bucket on Herman's shared Garage, a private S3-co
 
 Configuration uses Bun's standard S3 variables: `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. On Herman, deploy-core's Garage provisioning script writes them to `storage.env` (0600) in the app's directory; the host `compose.yaml` must add it as an `env_file` and join the external `platform-storage` network before this release is started.
 
-### Moving from UploadThing (once)
-
-Existing gallery rows still hold UploadThing URLs, which keep working until they are moved. After deploying this release on Herman:
-
-```sh
-cd /Users/kyle/platform/apps/wedding-picture-uploader
-docker compose exec -T web bun scripts/copy-uploadthing-photos.ts
-```
-
-For each row with an UploadThing URL it streams the photo into the bucket under its UploadThing key, compares SHA-256 of the download and a read-back, and only then points the row at `/api/photos/<key>`. It is safe to re-run and exits non-zero if any photo failed. Once it reports `0 failed`, the UploadThing app and token can be retired.
-
 ## Database migrations
 
 The schema is in `src/server/db/schema.ts`. No guest or photo columns were changed during the framework migration.
@@ -111,6 +100,6 @@ bun run test:e2e
 docker stop wedding-uploader-tests
 ```
 
-`bun run test` runs every non-browser test: migration adoption, data preservation, refusing schema drift, the `/healthz` database probe, application connection limits/reuse/idle retirement, and the application client failing fast (`53300` within 5 seconds) when a role connection limit refuses it. The connection tests load the actual exported Drizzle client and count its sessions in PostgreSQL under concurrent query and health load; the max-1 test observer is excluded from the app budget. The Playwright suite builds and starts the production application on port 3190 and checks desktop and mobile layouts, guest login and persistence, gallery navigation, uploads, and failure paths against real PostgreSQL. It creates and removes only its own fixture guest and photos. Uploads go to a disposable local Garage that `bun run test:e2e` starts with `./start-storage.sh` (Docker required) unless `S3_ENDPOINT` is set; nothing is stubbed. With `./start-storage.sh` running, `TEST_S3_ENDPOINT=http://127.0.0.1:3900 bun run test` also runs the storage and UploadThing copy tests against it.
+`bun run test` runs every non-browser test: migration adoption, data preservation, refusing schema drift, the `/healthz` database probe, application connection limits/reuse/idle retirement, and the application client failing fast (`53300` within 5 seconds) when a role connection limit refuses it. The connection tests load the actual exported Drizzle client and count its sessions in PostgreSQL under concurrent query and health load; the max-1 test observer is excluded from the app budget. The Playwright suite builds and starts the production application on port 3190 and checks desktop and mobile layouts, guest login and persistence, gallery navigation, uploads, and failure paths against real PostgreSQL. It creates and removes only its own fixture guest and photos. Uploads go to a disposable local Garage that `bun run test:e2e` starts with `./start-storage.sh` (Docker required) unless `S3_ENDPOINT` is set; nothing is stubbed. With `./start-storage.sh` running, `TEST_S3_ENDPOINT=http://127.0.0.1:3900 bun run test` also runs the storage tests against it.
 
 CI runs the same checks with Bun 1.4.4 and PostgreSQL. Browser reports are in `playwright-report/`; traces and screenshots are in `.artifacts/tanstack-migration/test-results/`.
