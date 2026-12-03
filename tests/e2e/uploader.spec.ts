@@ -1,4 +1,9 @@
-import { expect, test, type Page } from '@playwright/test'
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page
+} from '@playwright/test'
 import postgres from 'postgres'
 
 const sql = postgres(process.env.TEST_DATABASE_URL!, {
@@ -30,40 +35,29 @@ async function login(page: Page, forename = 'WeddingTest') {
   await expect(page.locator('input[type=file]')).toBeAttached()
 }
 
-// Only the UploadThing provider boundary is stubbed. Login, gallery, image saves,
-// and reloads use the real TanStack server and disposable PostgreSQL database.
-async function stubUploadProvider(page: Page, rejectUpload = false) {
-  await page.route('**/api/uploadthing?*', async (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({
-      input: { forename: 'WeddingTest' },
-      files: [{ name: 'logo.svg', type: 'image/svg+xml' }]
-    })
-    if (rejectUpload) {
-      await route.fulfill({ status: 400, json: { message: 'Upload rejected' } })
-      return
-    }
-    await route.fulfill({
-      json: [
-        {
-          url: 'http://127.0.0.1:3190/__test-upload',
-          key: 'test-photo',
-          customId: null
-        }
-      ]
-    })
-  })
-  await page.route('**/__test-upload', async (route) => {
-    if (route.request().method() === 'HEAD') {
-      await route.fulfill({ status: 200, headers: { 'x-ut-range-start': '0' } })
-      return
-    }
-    await route.fulfill({
-      json: {
-        ufsUrl: 'http://127.0.0.1:3190/logo.svg',
-        serverData: { uploadedBy: guestId },
-        fileHash: 'fixture'
-      }
-    })
+// Valid 1x1 PNGs in different colours, so each upload is a distinct photo.
+const pngs: Record<number, string> = {
+  16: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c631070680000013400d153e4d4ed0000000049454e44ae426082',
+  32: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c635070680000016400e1c713c9f60000000049454e44ae426082',
+  48: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c633070680000019400f133032be60000000049454e44ae426082',
+  64: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63707068000001c40101258bc50c0000000049454e44ae426082',
+  80: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63087068000001f40111572c51350000000049454e44ae426082',
+  96: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63487068000002240121305bf8400000000049454e44ae426082',
+  112: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63287068000002540131257e01d00000000049454e44ae426082',
+  128: '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63687068000002840141266046db0000000049454e44ae426082'
+}
+const png = (red: number) => Buffer.from(pngs[red]!, 'hex')
+
+// Login, uploads to the app's storage (a disposable local Garage), gallery,
+// reloads and database records are all real; nothing is stubbed.
+async function uploadPhoto(
+  request: APIRequestContext,
+  body: Buffer,
+  guest = guestId
+) {
+  return request.post('/api/photos', {
+    data: body,
+    headers: { 'Content-Type': 'image/png', 'X-Guest-Id': guest }
   })
 }
 
@@ -111,16 +105,8 @@ test('the gallery renders stored photos and the modal supports navigation and di
   page,
   request
 }) => {
-  const saved = await request.post('/api/images', {
-    data: {
-      guestId,
-      images: [
-        'http://127.0.0.1:3190/logo.svg',
-        'http://127.0.0.1:3190/wave.svg'
-      ]
-    }
-  })
-  expect(saved.ok()).toBe(true)
+  expect((await uploadPhoto(request, png(0x10))).status()).toBe(201)
+  expect((await uploadPhoto(request, png(0x20))).status()).toBe(201)
   await login(page)
   const thumbnails = page.getByRole('img', {
     name: 'uploaded by weddingtest',
@@ -144,71 +130,95 @@ test('the gallery renders stored photos and the modal supports navigation and di
   await expect(thumbnails).toHaveCount(2)
 })
 
-test('an upload saves real photo records, refreshes the gallery, and persists after reload', async ({
+test('a guest uploads photos that are stored, shown in the gallery, and persist after reload', async ({
   page,
   request
 }) => {
-  await stubUploadProvider(page)
   await login(page)
-  await page.locator('input[type=file]').setInputFiles('public/logo.svg')
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'first.png', mimeType: 'image/png', buffer: png(0x30) },
+    { name: 'second.png', mimeType: 'image/png', buffer: png(0x40) }
+  ])
   await expect(
-    page.getByText('successfully uploaded 1 image!', { exact: true })
+    page.getByText('successfully uploaded 2 photos!', { exact: true })
   ).toBeVisible()
-  await expect(
-    page.getByRole('img', { name: 'uploaded by weddingtest', exact: true })
-  ).toHaveCount(1)
-  const saved = await (await request.get('/api/images')).json()
-  expect(
-    saved.filter((image: { guestId: string }) => image.guestId === guestId)
-  ).toMatchObject([
+  const thumbnails = page.getByRole('img', {
+    name: 'uploaded by weddingtest',
+    exact: true
+  })
+  await expect(thumbnails).toHaveCount(2)
+  await expect
+    .poll(() =>
+      thumbnails
+        .first()
+        .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)
+    )
+    .toBe(1)
+  const saved = (await (await request.get('/api/images')).json()).filter(
+    (image: { guestId: string }) => image.guestId === guestId
+  )
+  expect(saved).toHaveLength(2)
+  for (const image of saved) {
+    expect(image).toMatchObject({ guestId, uploadedBy: 'WeddingTest' })
+    expect(image.key).toMatch(/^\/api\/photos\/[0-9a-f-]{36}\.png$/)
+    const photo = await request.get(image.key)
+    expect(photo.status()).toBe(200)
+    expect(photo.headers()['content-type']).toBe('image/png')
+    expect(photo.headers()['cache-control']).toContain('immutable')
+  }
+  await page.reload()
+  await expect(thumbnails).toHaveCount(2)
+})
+
+test('files that are not photos are refused while the rest of the batch uploads', async ({
+  page,
+  request
+}) => {
+  await login(page)
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'photo.png', mimeType: 'image/png', buffer: png(0x50) },
     {
-      guestId,
-      key: 'http://127.0.0.1:3190/logo.svg',
-      uploadedBy: 'WeddingTest'
+      name: 'drawing.svg',
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')
     }
   ])
-  await page.reload()
   await expect(
-    page.getByRole('img', { name: 'uploaded by weddingtest', exact: true })
-  ).toHaveCount(1)
-})
-
-test('an upload provider failure shows an error and creates no photo records', async ({
-  page,
-  request
-}) => {
-  await stubUploadProvider(page, true)
-  await login(page)
-  await page.locator('input[type=file]').setInputFiles('public/logo.svg')
-  await expect(
-    page.getByText('upload failed: Upload rejected', { exact: true })
+    page.getByText('successfully uploaded 1 photo!', { exact: true })
   ).toBeVisible()
-  const saved = await (await request.get('/api/images')).json()
-  expect(
-    saved.filter((image: { guestId: string }) => image.guestId === guestId)
-  ).toEqual([])
+  await expect(
+    page.getByText('1 photo could not be uploaded', { exact: true })
+  ).toBeVisible()
+  await expect(
+    page.getByText(
+      'drawing.svg: only jpg, png, gif, webp and heic photos are allowed'
+    )
+  ).toBeVisible()
+  const saved = (await (await request.get('/api/images')).json()).filter(
+    (image: { guestId: string }) => image.guestId === guestId
+  )
+  expect(saved).toHaveLength(1)
 })
 
-test('a photo save failure is visible and does not report success', async ({
+test('a failed upload is visible and does not report success', async ({
   page
 }) => {
-  await stubUploadProvider(page)
-  await page.route('**/api/images', async (route) => {
-    if (route.request().method() === 'POST') {
-      await route.fulfill({
-        status: 500,
-        json: { error: 'Failed to insert images' }
-      })
-    } else await route.continue()
-  })
+  await page.route('**/api/photos', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: 'failed to handle this photo, please try again' }
+    })
+  )
   await login(page)
-  await page.locator('input[type=file]').setInputFiles('public/logo.svg')
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'photo.png',
+    mimeType: 'image/png',
+    buffer: png(0x60)
+  })
   await expect(
-    page.getByText('failed to save images', { exact: true })
+    page.getByText('1 photo could not be uploaded', { exact: true })
   ).toBeVisible()
-  await expect(
-    page.getByText('successfully uploaded 1 image!', { exact: true })
-  ).toHaveCount(0)
+  await expect(page.getByText(/successfully uploaded/)).toHaveCount(0)
   await page.reload()
   await expect(
     page.getByRole('img', { name: 'uploaded by weddingtest', exact: true })
@@ -219,13 +229,7 @@ test('gallery failures offer a retry which loads saved photos', async ({
   page,
   request
 }) => {
-  expect(
-    (
-      await request.post('/api/images', {
-        data: { guestId, images: ['http://127.0.0.1:3190/logo.svg'] }
-      })
-    ).ok()
-  ).toBe(true)
+  expect((await uploadPhoto(request, png(0x70))).status()).toBe(201)
   await page.route('**/api/images', (route) =>
     route.fulfill({ status: 500, json: { error: 'Failed to fetch images' } })
   )
@@ -238,7 +242,7 @@ test('gallery failures offer a retry which loads saved photos', async ({
   ).toHaveCount(1)
 })
 
-test('server routes reject invalid inputs and expose the existing upload limits', async ({
+test('server routes reject invalid inputs, unknown guests and outside photo links', async ({
   request
 }) => {
   for (const data of [{}, { forename: ' ' }, { forename: 42 }]) {
@@ -248,27 +252,26 @@ test('server routes reject invalid inputs and expose the existing upload limits'
   }
   expect(
     (
-      await request.post('/api/images', { data: { guestId, images: [] } })
+      await uploadPhoto(
+        request,
+        png(0x80),
+        '00000000-0000-4000-8000-000000000404'
+      )
     ).status()
-  ).toBe(400)
+  ).toBe(401)
+  // Gallery rows can no longer be created from arbitrary URLs.
+  const outside = await request.post('/api/images', {
+    data: { guestId, images: ['https://example.com/photo.jpg'] }
+  })
+  expect(outside.ok()).toBe(false)
   expect(
-    (
-      await request.post('/api/images', {
-        data: {
-          guestId: '00000000-0000-4000-8000-000000000404',
-          images: ['https://example.com/photo.jpg']
-        }
-      })
-    ).status()
+    (await (await request.get('/api/images')).json()).filter(
+      (image: { guestId: string }) => image.guestId === guestId
+    )
+  ).toEqual([])
+  expect(
+    (await request.get(`/api/photos/${crypto.randomUUID()}.png`)).status()
   ).toBe(404)
-  const uploadConfig = await request.get('/api/uploadthing')
-  expect(uploadConfig.ok()).toBe(true)
-  expect(await uploadConfig.json()).toMatchObject([
-    {
-      slug: 'imageUploader',
-      config: { image: { maxFileSize: '256MB', maxFileCount: 1000 } }
-    }
-  ])
 })
 
 test('healthz probes the database and every response carries the revision', async ({

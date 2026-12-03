@@ -1,32 +1,64 @@
-import { UploadButton } from '@/utils/uploadthing'
+import { useRef, useState } from 'react'
 import { useGuest } from '@/context/guest'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { imagesQueryOptions } from '@/lib/images'
 import { toast } from 'sonner'
+
+const maxPhotoBytes = 95 * 1024 * 1024
+const plural = (count: number) => `${count} photo${count === 1 ? '' : 's'}`
 
 export default function Header() {
   const { guest } = useGuest()
   const queryClient = useQueryClient()
-  const saveImages = useMutation({
-    mutationFn: async (images: string[]) => {
-      const response = await fetch('/api/images', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images, guestId: guest?.id })
-      })
+  const input = useRef<HTMLInputElement>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number }>()
 
-      if (!response.ok) throw new Error('failed to save images')
-    },
-    onSuccess: async (_, images) => {
+  // One photo per request, in order, so a large batch never overloads the
+  // server and a failed photo doesn't stop the rest.
+  async function upload(files: File[]) {
+    if (!guest || !files.length) return
+    setProgress({ done: 0, total: files.length })
+    let uploaded = 0
+    const failures: string[] = []
+    for (const [index, file] of files.entries()) {
+      try {
+        if (file.size > maxPhotoBytes)
+          throw new Error('photos must be 95 MB or smaller')
+        const response = await fetch('/api/photos', {
+          method: 'POST',
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'X-Guest-Id': guest.id
+          },
+          body: file
+        })
+        if (!response.ok) {
+          const { error } = (await response.json().catch(() => ({}))) as {
+            error?: string
+          }
+          throw new Error(error ?? 'upload failed')
+        }
+        uploaded++
+      } catch (error) {
+        failures.push(
+          `${file.name}: ${error instanceof Error ? error.message : 'upload failed'}`
+        )
+      }
+      setProgress({ done: index + 1, total: files.length })
+    }
+    setProgress(undefined)
+    if (input.current) input.current.value = ''
+    if (uploaded) {
       await queryClient.invalidateQueries({
         queryKey: imagesQueryOptions.queryKey
       })
-      toast.success(
-        `successfully uploaded ${images.length} image${images.length === 1 ? '' : 's'}!`
-      )
-    },
-    onError: () => toast.error('failed to save images')
-  })
+      toast.success(`successfully uploaded ${plural(uploaded)}!`)
+    }
+    if (failures.length)
+      toast.error(`${plural(failures.length)} could not be uploaded`, {
+        description: failures.slice(0, 3).join('\n')
+      })
+  }
 
   // Only show header actions after guest is set
   const canUpload = Boolean(guest?.forename)
@@ -49,29 +81,31 @@ export default function Header() {
           {/* Upload button aligned to the right */}
           <div className='shrink-0'>
             {canUpload && (
-              <UploadButton
-                endpoint='imageUploader'
-                input={{ forename: guest!.forename }}
-                disabled={saveImages.isPending}
-                onClientUploadComplete={async (res) => {
-                  if (!res?.length) return
-                  await saveImages
-                    .mutateAsync(res.map((file) => file.ufsUrl))
-                    .catch(() => undefined)
-                }}
-                onUploadError={(error: Error) => {
-                  toast.error(`upload failed: ${error.message}`)
-                }}
-                appearance={{
-                  button:
-                    'bg-secondary! !important bg-white/15 hover:bg-white/25 text-white px-4 sm:px-6 py-2.5 rounded-full! font-medium whitespace-nowrap min-w-[160px] backdrop-blur',
-                  allowedContent: 'hidden'
-                }}
-                content={{
-                  button: 'upload',
-                  allowedContent: 'only png, jpg, and gif files are allowed'
-                }}
-              />
+              <>
+                <input
+                  ref={input}
+                  type='file'
+                  accept='image/*'
+                  multiple
+                  className='sr-only'
+                  tabIndex={-1}
+                  aria-label='photos to upload'
+                  disabled={progress !== undefined}
+                  onChange={(event) =>
+                    void upload(Array.from(event.target.files ?? []))
+                  }
+                />
+                <button
+                  type='button'
+                  disabled={progress !== undefined}
+                  onClick={() => input.current?.click()}
+                  className='min-w-[160px] rounded-full bg-secondary px-4 py-2.5 font-medium whitespace-nowrap text-white backdrop-blur hover:bg-white/25 disabled:opacity-70 sm:px-6'
+                >
+                  {progress
+                    ? `uploading ${progress.done + 1 > progress.total ? progress.total : progress.done + 1} of ${progress.total}`
+                    : 'upload'}
+                </button>
+              </>
             )}
           </div>
         </div>

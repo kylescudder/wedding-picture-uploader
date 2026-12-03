@@ -2,12 +2,6 @@ import { createFileRoute } from '@tanstack/react-router'
 import { db } from '@/server/db'
 import { image, guest } from '@/server/db/schema'
 import { eq } from 'drizzle-orm'
-import { z } from 'zod'
-
-const imageInput = z.object({
-  images: z.array(z.url().max(256)).min(1).max(1000),
-  guestId: z.uuid()
-})
 
 export const Route = createFileRoute('/api/images')({
   server: {
@@ -34,49 +28,13 @@ export const Route = createFileRoute('/api/images')({
           )
         }
       },
-      POST: async ({ request }) => {
-        const input = imageInput.safeParse(
-          await request.json().catch(() => null)
+      // Photos are recorded by POST /api/photos once they are stored; this
+      // used to accept any URL, so refuse it explicitly.
+      POST: () =>
+        Response.json(
+          { error: 'upload photos with POST /api/photos' },
+          { status: 405, headers: { Allow: 'GET' } }
         )
-        if (!input.success) {
-          return Response.json(
-            {
-              error: 'A valid guest ID and at least one image URL are required'
-            },
-            { status: 400 }
-          )
-        }
-
-        try {
-          const [existingGuest] = await db
-            .select({ id: guest.id })
-            .from(guest)
-            .where(eq(guest.id, input.data.guestId))
-            .limit(1)
-
-          if (!existingGuest) {
-            return Response.json({ error: 'Guest not found' }, { status: 404 })
-          }
-
-          const imageRecords = await db
-            .insert(image)
-            .values(
-              input.data.images.map((key) => ({
-                key,
-                guestId: existingGuest.id
-              }))
-            )
-            .returning()
-
-          return Response.json(imageRecords)
-        } catch {
-          console.error('Error inserting images')
-          return Response.json(
-            { error: 'Failed to insert images' },
-            { status: 500 }
-          )
-        }
-      }
     }
   }
 })

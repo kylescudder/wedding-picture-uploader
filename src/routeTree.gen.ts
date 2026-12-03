@@ -11,8 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiImagesRouteImport } from './routes/api.images'
-import { Route as ApiUploadthingRouteImport } from './routes/api.uploadthing'
+import { Route as ApiPhotosRouteImport } from './routes/api.photos'
 import { Route as ApiGuestValidateRouteImport } from './routes/api.guest.validate'
+import { Route as ApiPhotosKeyRouteImport } from './routes/api.photos.$key'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -24,9 +25,9 @@ const ApiImagesRoute = ApiImagesRouteImport.update({
   path: '/api/images',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiUploadthingRoute = ApiUploadthingRouteImport.update({
-  id: '/api/uploadthing',
-  path: '/api/uploadthing',
+const ApiPhotosRoute = ApiPhotosRouteImport.update({
+  id: '/api/photos',
+  path: '/api/photos',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiGuestValidateRoute = ApiGuestValidateRouteImport.update({
@@ -34,43 +35,62 @@ const ApiGuestValidateRoute = ApiGuestValidateRouteImport.update({
   path: '/api/guest/validate',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPhotosKeyRoute = ApiPhotosKeyRouteImport.update({
+  id: '/$key',
+  path: '/$key',
+  getParentRoute: () => ApiPhotosRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/images': typeof ApiImagesRoute
-  '/api/uploadthing': typeof ApiUploadthingRoute
+  '/api/photos': typeof ApiPhotosRouteWithChildren
   '/api/guest/validate': typeof ApiGuestValidateRoute
+  '/api/photos/$key': typeof ApiPhotosKeyRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/images': typeof ApiImagesRoute
-  '/api/uploadthing': typeof ApiUploadthingRoute
+  '/api/photos': typeof ApiPhotosRouteWithChildren
   '/api/guest/validate': typeof ApiGuestValidateRoute
+  '/api/photos/$key': typeof ApiPhotosKeyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/images': typeof ApiImagesRoute
-  '/api/uploadthing': typeof ApiUploadthingRoute
+  '/api/photos': typeof ApiPhotosRouteWithChildren
   '/api/guest/validate': typeof ApiGuestValidateRoute
+  '/api/photos/$key': typeof ApiPhotosKeyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/images' | '/api/uploadthing' | '/api/guest/validate'
+  fullPaths:
+    | '/'
+    | '/api/images'
+    | '/api/photos'
+    | '/api/guest/validate'
+    | '/api/photos/$key'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/images' | '/api/uploadthing' | '/api/guest/validate'
+  to:
+    | '/'
+    | '/api/images'
+    | '/api/photos'
+    | '/api/guest/validate'
+    | '/api/photos/$key'
   id:
     | '__root__'
     | '/'
     | '/api/images'
-    | '/api/uploadthing'
+    | '/api/photos'
     | '/api/guest/validate'
+    | '/api/photos/$key'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiImagesRoute: typeof ApiImagesRoute
-  ApiUploadthingRoute: typeof ApiUploadthingRoute
+  ApiPhotosRoute: typeof ApiPhotosRouteWithChildren
   ApiGuestValidateRoute: typeof ApiGuestValidateRoute
 }
 
@@ -90,11 +110,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiImagesRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/uploadthing': {
-      id: '/api/uploadthing'
-      path: '/api/uploadthing'
-      fullPath: '/api/uploadthing'
-      preLoaderRoute: typeof ApiUploadthingRouteImport
+    '/api/photos': {
+      id: '/api/photos'
+      path: '/api/photos'
+      fullPath: '/api/photos'
+      preLoaderRoute: typeof ApiPhotosRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/guest/validate': {
@@ -104,13 +124,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGuestValidateRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/photos/$key': {
+      id: '/api/photos/$key'
+      path: '/$key'
+      fullPath: '/api/photos/$key'
+      preLoaderRoute: typeof ApiPhotosKeyRouteImport
+      parentRoute: typeof ApiPhotosRoute
+    }
   }
 }
+
+interface ApiPhotosRouteChildren {
+  ApiPhotosKeyRoute: typeof ApiPhotosKeyRoute
+}
+
+const ApiPhotosRouteChildren: ApiPhotosRouteChildren = {
+  ApiPhotosKeyRoute: ApiPhotosKeyRoute,
+}
+
+const ApiPhotosRouteWithChildren = ApiPhotosRoute._addFileChildren(
+  ApiPhotosRouteChildren,
+)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiImagesRoute: ApiImagesRoute,
-  ApiUploadthingRoute: ApiUploadthingRoute,
+  ApiPhotosRoute: ApiPhotosRouteWithChildren,
   ApiGuestValidateRoute: ApiGuestValidateRoute,
 }
 export const routeTree = rootRouteImport
