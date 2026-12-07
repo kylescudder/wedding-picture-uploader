@@ -6,7 +6,7 @@ Guests continue to enter their first name, which is matched against the existing
 
 ## Local development
 
-Use Bun **1.4.4**, matching `.bun-version`, CI, and the Dockerfile.
+Use Bun **1.4.5**, matching `.bun-version`, CI, and the Dockerfile.
 
 ```sh
 bun install --frozen-lockfile
@@ -87,19 +87,21 @@ bun run build
 bun run format:check
 ```
 
-Database and browser tests require an explicitly configured **disposable local database whose name ends in `_test`**. Migration tests reset its `public` and `drizzle` schemas. Never use a database containing real guest data. For example:
+The test runners need PostgreSQL's `initdb`/`pg_ctl` and Docker. They start their own **disposable** PostgreSQL cluster and Garage container, and remove both afterwards; they never read `DATABASE_URL` or the `S3_*` settings, and never touch the Garage started by `./start-storage.sh`:
 
 ```sh
-docker run --detach --rm --name wedding-uploader-tests \
-  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=wedding_test \
-  -p 127.0.0.1:55463:5432 postgres:18.6-alpine
-export TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55463/wedding_test
+bun run test:hygiene
 bun run test
 bunx --no-install playwright install chromium
 bun run test:e2e
-docker stop wedding-uploader-tests
 ```
 
-`bun run test` runs every non-browser test: migration adoption, data preservation, refusing schema drift, the `/healthz` database probe, application connection limits/reuse/idle retirement, and the application client failing fast (`53300` within 5 seconds) when a role connection limit refuses it. The connection tests load the actual exported Drizzle client and count its sessions in PostgreSQL under concurrent query and health load; the max-1 test observer is excluded from the app budget. The Playwright suite builds and starts the production application on port 3190 and checks desktop and mobile layouts, guest login and persistence, gallery navigation, uploads, and failure paths against real PostgreSQL. It creates and removes only its own fixture guest and photos. Uploads go to a disposable local Garage that `bun run test:e2e` starts with `./start-storage.sh` (Docker required) unless `S3_ENDPOINT` is set; nothing is stubbed. With `./start-storage.sh` running, `TEST_S3_ENDPOINT=http://127.0.0.1:3900 bun run test` also runs the storage tests against it.
+To use an existing database instead, set `TEST_DATABASE_URL` to a **local database whose name ends in `_test`**; anything else is refused. Migration tests reset its `public` and `drizzle` schemas, so never point it at real guest data. `TEST_S3_ENDPOINT` likewise selects an existing local Garage.
 
-CI runs the same checks with Bun 1.4.4 and PostgreSQL. Browser reports are in `playwright-report/`; traces and screenshots are in `.artifacts/tanstack-migration/test-results/`.
+`bun run test` runs every non-browser test: migration adoption, data preservation, refusing schema drift, the `/healthz` database probe, application connection limits/reuse/idle retirement, the application client failing fast (`53300` within 5 seconds) when a role connection limit refuses it, photo upload rules, and streaming photos into a real Garage bucket. The connection tests load the actual exported Drizzle client and count its sessions in PostgreSQL under concurrent query and health load; the max-1 test observer is excluded from the app budget.
+
+`bun run test:e2e` builds and starts the production application on a free port and checks, on desktop and mobile layouts: guest sign-in, case and whitespace, reload, unknown and stale guests; uploads, refused files, the shared gallery, the photo viewer (keyboard, buttons, download) and keyboard upload; and real outages. The app's PostgreSQL and Garage are reached through loopback proxies (`e2e/fault-proxy.ts`) that tests take down and bring back, so failures and retries are tested against the real app, API and database client; nothing in the app is stubbed. Tests create and remove only their own fixture guests and photos.
+
+Both runners write machine-readable results (`.artifacts/unit/junit.xml`, `.artifacts/e2e/results.json`) and fail a full run if any test fails, is skipped, only passes on retry, or if fewer tests ran than the minimum in `scripts/verify-results.ts` (raise it when adding tests). Runs filtered with extra arguments say that the minimum was not enforced. `bun run test:hygiene` refuses committed `.only`, `.skip`, `.todo`, `.fixme`, `skipIf` and empty tests, and test files neither runner would find.
+
+CI runs the same checks with the Bun version in `.bun-version` and PostgreSQL. Browser reports are in `playwright-report/`; results, traces and screenshots are in `.artifacts/e2e/`.

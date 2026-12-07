@@ -3,7 +3,7 @@
 # the bucket and key from .env.example. Production uses Herman's shared Garage.
 set -euo pipefail
 
-NAME="wedding-picture-uploader-garage"
+NAME="${GARAGE_NAME:-wedding-picture-uploader-garage}"
 IMAGE="dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
 PORT="${S3_PORT:-3900}"
 BUCKET="${S3_BUCKET:-wedding-picture-uploader}"

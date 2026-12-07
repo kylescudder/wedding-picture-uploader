@@ -15,15 +15,25 @@ if (
   )
 }
 
+// bun run test:e2e picks a free port and puts the app's database and storage
+// behind fault proxies (see e2e/run.ts).
+const port = process.env.E2E_PORT ?? '3190'
+const baseURL = `http://127.0.0.1:${port}`
+
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  reporter: [['list'], ['html', { open: 'never' }]],
-  outputDir: '.artifacts/tanstack-migration/test-results',
+  forbidOnly: !!process.env.CI,
+  reporter: [
+    ['list'],
+    ['html', { open: 'never' }],
+    ['json', { outputFile: '.artifacts/e2e/results.json' }]
+  ],
+  outputDir: '.artifacts/e2e/test-results',
   use: {
-    baseURL: 'http://127.0.0.1:3190',
+    baseURL,
     browserName: 'chromium',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure'
@@ -34,9 +44,13 @@ export default defineConfig({
   ],
   webServer: {
     command: 'bun run db:migrate && bun run build && bun run start',
-    url: 'http://127.0.0.1:3190',
+    url: baseURL,
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: '3190' }
+    env: {
+      DATABASE_URL: process.env.E2E_APP_DATABASE_URL ?? databaseUrl,
+      HOST: '127.0.0.1',
+      PORT: port
+    }
   }
 })
