@@ -24,7 +24,9 @@ async function login(page: Page) {
 }
 
 async function returnHome(page: Page) {
-  await page.getByRole('link', { name: 'Back to the wedding photos' }).click()
+  await page
+    .getByRole('link', { name: 'back to the wedding photos', exact: true })
+    .click()
   await expect(page).toHaveURL(/\/$/)
   // The home page has no heading; its introduction and upload button show it.
   await expect(
@@ -47,7 +49,12 @@ test('a signed-in guest at an unknown address sees the not-found page and return
   const response = await page.goto('/no-such-page')
   expect(response?.status()).toBe(404)
   await expect(
-    page.getByRole('heading', { name: "This page doesn't exist" })
+    page.getByRole('heading', { name: "this page doesn't exist", exact: true })
+  ).toBeVisible()
+  await expect(
+    page.getByText('the address may be mistyped, or the page may have moved', {
+      exact: true
+    })
   ).toBeVisible()
   await returnHome(page)
 })
@@ -58,11 +65,11 @@ test('a signed-out visitor at an unknown address is asked for their name first',
   const response = await page.goto('/no-such-page')
   expect(response?.status()).toBe(404)
   await expect(
-    page.getByRole('heading', { name: "This page doesn't exist" })
+    page.getByRole('heading', { name: "this page doesn't exist", exact: true })
   ).toHaveCount(0)
   await login(page)
   await expect(
-    page.getByRole('heading', { name: "This page doesn't exist" })
+    page.getByRole('heading', { name: "this page doesn't exist", exact: true })
   ).toBeVisible()
   await returnHome(page)
 })
