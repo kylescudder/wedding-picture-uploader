@@ -9,6 +9,7 @@ import { Toaster } from 'sonner'
 import { GuestProvider } from '@/context/guest'
 import AuthCheck from '@/components/auth-check'
 import Header from '@/components/header'
+import NotFound from '@/components/not-found'
 import stylesheet from '@/styles/globals.css?url'
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
@@ -28,7 +29,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { rel: 'icon', href: '/favicon.ico', sizes: 'any' }
       ]
     }),
-    component: RootComponent
+    component: RootComponent,
+    notFoundComponent: NotFound
   }
 )
 
