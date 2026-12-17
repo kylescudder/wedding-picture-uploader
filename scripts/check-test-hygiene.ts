@@ -7,21 +7,21 @@ const sources = [
   ...new Bun.Glob('{tests,e2e}/**/*.{ts,tsx}').scanSync('.')
 ].sort()
 
+// Both patterns run over the whole file, because Prettier splits a call with
+// a long name over several lines.
 const focusedOrSkipped =
-  /\b(?:test|it|describe)(?:\.\w+)*\.(only|skip|todo|fixme|skipIf|todoIf|failing)\b/
+  /\b(?:test|it|describe)(?:\s*\.\s*\w+)*\s*\.\s*(only|skip|todo|fixme|skipIf|todoIf|failing)\b/g
 // A test or describe whose body is empty: test('name', () => {}).
 const emptyBody =
-  /\b(?:test|it|describe)\s*\(\s*(['"`])[^]*?\1\s*,\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{\s*\}\s*\)/
+  /\b(?:test|it|describe)\s*\(\s*(['"`])(?:\\.|(?!\1)[^\\])*\1\s*,\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>\s*\{\s*\}\s*,?\s*\)/g
 
 for (const file of sources) {
-  const lines = readFileSync(file, 'utf8').split('\n')
-  lines.forEach((line, index) => {
-    const match = line.match(focusedOrSkipped)
-    if (match)
-      problems.push(`${file}:${index + 1}: committed .${match[1]} test`)
-    if (emptyBody.test(line))
-      problems.push(`${file}:${index + 1}: test with an empty body`)
-  })
+  const source = readFileSync(file, 'utf8')
+  const line = (index: number) => source.slice(0, index).split('\n').length
+  for (const match of source.matchAll(focusedOrSkipped))
+    problems.push(`${file}:${line(match.index)}: committed .${match[1]} test`)
+  for (const match of source.matchAll(emptyBody))
+    problems.push(`${file}:${line(match.index)}: test with an empty body`)
 }
 
 // bun run test only runs tests/*.test.ts, and Playwright only tests/e2e/*.spec.ts.

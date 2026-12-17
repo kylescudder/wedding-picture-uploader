@@ -144,7 +144,11 @@ async function garage(name: string, cleanups: (() => void)[]) {
     const url = new URL(external)
     if (!['localhost', '127.0.0.1'].includes(url.hostname))
       throw new Error('TEST_S3_ENDPOINT must be a local Garage')
-    return { endpoint: external, bucket: process.env.TEST_S3_BUCKET || bucket }
+    // ./start-storage.sh only creates and grants this bucket by default.
+    return {
+      endpoint: external,
+      bucket: process.env.TEST_S3_BUCKET || 'wedding-picture-uploader'
+    }
   }
   // Unique per run, so a developer's own Garage and parallel runs in other
   // checkouts are never reused or disturbed.
