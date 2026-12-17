@@ -205,8 +205,11 @@ describe('photo uploads', () => {
   })
 })
 
-// Runs against a real Garage when TEST_S3_ENDPOINT is set (CI starts one with
-// ./start-storage.sh).
+// Runs against a real Garage: bun run test starts a disposable one.
+if (!process.env.TEST_S3_ENDPOINT)
+  throw new Error(
+    'TEST_S3_ENDPOINT must point to a local Garage; run the tests with bun run test'
+  )
 const s3Env = {
   S3_ENDPOINT: process.env.TEST_S3_ENDPOINT,
   S3_REGION: 'garage',
@@ -218,7 +221,7 @@ const s3Env = {
     '00000000000000000000000000000000000000000000000000000000000000de'
 }
 
-describe.skipIf(!process.env.TEST_S3_ENDPOINT)('photo storage (Garage)', () => {
+describe('photo storage (Garage)', () => {
   test('streams uploads into the bucket and serves them back', async () => {
     const store = s3PhotoStore(s3Env)
     const { upload, get, saved } = setup(store)

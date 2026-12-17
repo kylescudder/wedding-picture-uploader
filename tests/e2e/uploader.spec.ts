@@ -4,6 +4,7 @@ import {
   type APIRequestContext,
   type Page
 } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import postgres from 'postgres'
 
 const sql = postgres(process.env.TEST_DATABASE_URL!, {
@@ -12,20 +13,41 @@ const sql = postgres(process.env.TEST_DATABASE_URL!, {
   onnotice: () => {}
 })
 const guestId = '00000000-0000-4000-8000-000000000101'
+const otherGuestId = '00000000-0000-4000-8000-000000000102'
+const fixtureGuests = [guestId, otherGuestId]
+
+// e2e/run.ts puts the app's PostgreSQL and Garage behind proxies that tests
+// can take down; the app itself runs unchanged.
+const faults = process.env.E2E_FAULTS_URL
+if (!faults) throw new Error('Run the end-to-end tests with bun run test:e2e')
+async function setService(name: 'database' | 'storage', state: 'up' | 'down') {
+  const response = await fetch(`${faults}/${name}/${state}`, { method: 'POST' })
+  expect(response.status).toBe(204)
+}
 
 test.beforeAll(async () => {
-  await sql`INSERT INTO guest (id, forename) VALUES (${guestId}, 'WeddingTest')
+  await sql`INSERT INTO guest (id, forename)
+    VALUES (${guestId}, 'WeddingTest'), (${otherGuestId}, 'SecondTest')
     ON CONFLICT (id) DO UPDATE SET forename = EXCLUDED.forename`
 })
 
 test.beforeEach(async () => {
-  await sql`DELETE FROM "guest-image" WHERE "guestId" = ${guestId}`
+  await sql`DELETE FROM "guest-image" WHERE "guestId" IN ${sql(fixtureGuests)}`
+})
+
+test.afterEach(async () => {
+  await setService('database', 'up')
+  await setService('storage', 'up')
 })
 
 test.afterAll(async () => {
-  await sql`DELETE FROM guest WHERE id = ${guestId}`
+  await sql`DELETE FROM guest WHERE id IN ${sql(fixtureGuests)}`
   await sql.end()
 })
+
+async function savedRows(guest = guestId) {
+  return sql`SELECT key FROM "guest-image" WHERE "guestId" = ${guest}`
+}
 
 async function login(page: Page, forename = 'WeddingTest') {
   await page.goto('/')
@@ -61,12 +83,36 @@ async function uploadPhoto(
   })
 }
 
+// After an outage, postgres.js hands out each pooled connection the outage
+// closed one more time, so up to four requests (the pool size) can still fail
+// once the database is back. Guests can retry; check they recover within that.
+async function retryAfterOutage(
+  action: () => Promise<void>,
+  recovered: () => Promise<void>
+) {
+  for (let attempt = 1; ; attempt++) {
+    await action()
+    try {
+      return await recovered()
+    } catch (error) {
+      if (attempt === 5) throw error
+    }
+  }
+}
+
+const thumbnailsBy = (page: Page, forename = 'weddingtest') =>
+  page.getByRole('img', { name: `uploaded by ${forename}`, exact: true })
+
 test('guest login trims names, ignores case, and survives a reload', async ({
   page
 }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await login(page, '  wEdDiNgTeSt  ')
+  await page.goto('/')
+  const name = page.getByRole('textbox', { name: 'First name' })
+  await name.fill('  wEdDiNgTeSt  ')
+  await name.press('Enter')
+  await expect(page.getByText('disclaimer', { exact: true })).toBeVisible()
   await page.reload()
   await expect(page.getByText('disclaimer', { exact: true })).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'First name' })).toHaveCount(0)
@@ -101,6 +147,77 @@ test('invalid saved guest data returns to login', async ({ page }) => {
   expect(await page.evaluate(() => localStorage.getItem('guest'))).toBeNull()
 })
 
+test('a saved guest who no longer exists cannot upload', async ({ page }) => {
+  await page.goto('/')
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'guest',
+      JSON.stringify({
+        id: '00000000-0000-4000-8000-000000000404',
+        forename: 'Departed'
+      })
+    )
+  )
+  await page.reload()
+  await expect(page.getByText('disclaimer', { exact: true })).toBeVisible()
+  const [{ count: before }] =
+    await sql`SELECT count(*)::int AS count FROM "guest-image"`
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'photo.png',
+    mimeType: 'image/png',
+    buffer: png(0x10)
+  })
+  await expect(
+    page.getByText('1 photo could not be uploaded', { exact: true })
+  ).toBeVisible()
+  await expect(page.getByText('photo.png: please sign in again')).toBeVisible()
+  await expect(page.getByText(/successfully uploaded/)).toHaveCount(0)
+  const [{ count: after }] =
+    await sql`SELECT count(*)::int AS count FROM "guest-image"`
+  expect(after).toBe(before)
+})
+
+test('sign-in reports a database outage and works once it recovers', async ({
+  page
+}) => {
+  await page.goto('/')
+  await setService('database', 'down')
+  const name = page.getByRole('textbox', { name: 'First name' })
+  await name.fill('WeddingTest')
+  await page.getByRole('button', { name: 'continue', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText('Failed to validate guest')
+  await expect(name).toBeEnabled()
+  await expect(page.locator('input[type=file]')).toHaveCount(0)
+
+  await setService('database', 'up')
+  await retryAfterOutage(
+    () => page.getByRole('button', { name: 'continue', exact: true }).click(),
+    () =>
+      expect(page.getByText('disclaimer', { exact: true })).toBeVisible({
+        timeout: 2_000
+      })
+  )
+})
+
+test('a guest with no photos yet sees an empty gallery they can upload to', async ({
+  page
+}) => {
+  const gallery = page.waitForResponse('**/api/images')
+  await login(page)
+  const response = await gallery
+  expect(response.status()).toBe(200)
+  expect(
+    (await response.json()).filter((image: { guestId: string }) =>
+      fixtureGuests.includes(image.guestId)
+    )
+  ).toEqual([])
+  await expect(thumbnailsBy(page)).toHaveCount(0)
+  await expect(page.getByText('failed to load images')).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'upload', exact: true })
+  ).toBeEnabled()
+})
+
 test('the gallery renders stored photos and the modal supports navigation and dismissal', async ({
   page,
   request
@@ -128,6 +245,65 @@ test('the gallery renders stored photos and the modal supports navigation and di
   await expect(modal).toHaveCount(0)
   await page.reload()
   await expect(thumbnails).toHaveCount(2)
+})
+
+test('the photo viewer buttons navigate, download the original and close', async ({
+  page,
+  request
+}) => {
+  const uploaded = [png(0x10), png(0x20)]
+  for (const photo of uploaded)
+    expect((await uploadPhoto(request, photo)).status()).toBe(201)
+  await login(page)
+  await expect(thumbnailsBy(page)).toHaveCount(2)
+  await thumbnailsBy(page).first().click()
+  const modal = page.getByRole('dialog', { name: 'Wedding photo' })
+  const photo = modal.getByRole('img')
+  const previous = modal.getByRole('button', { name: 'Previous image' })
+  const next = modal.getByRole('button', { name: 'Next image' })
+  const firstSource = (await photo.getAttribute('src'))!
+  await expect(previous).toHaveCount(0)
+  await next.click()
+  await expect(photo).not.toHaveAttribute('src', firstSource)
+  await expect(next).toHaveCount(0)
+  await previous.click()
+  await expect(photo).toHaveAttribute('src', firstSource)
+
+  const download = page.waitForEvent('download')
+  await modal.getByRole('button', { name: 'Download image' }).click()
+  const saved = await readFile(await (await download).path())
+  // The original bytes, not a re-encoded copy.
+  expect(uploaded.some((original) => original.equals(saved))).toBe(true)
+  expect(Buffer.from(await (await request.get(firstSource)).body())).toEqual(
+    saved
+  )
+
+  await modal.getByRole('button', { name: 'Close' }).click()
+  await expect(modal).toHaveCount(0)
+  await thumbnailsBy(page).first().click()
+  await expect(modal).toBeVisible()
+  // Clicking the dimmed backdrop, outside the photo, also closes it.
+  await modal.click({ position: { x: 5, y: 5 } })
+  await expect(modal).toHaveCount(0)
+})
+
+test('every guest sees photos from every guest, labelled by who uploaded them', async ({
+  page,
+  request
+}) => {
+  expect((await uploadPhoto(request, png(0x30), otherGuestId)).status()).toBe(
+    201
+  )
+  expect((await uploadPhoto(request, png(0x40))).status()).toBe(201)
+  await login(page)
+  await expect(thumbnailsBy(page, 'secondtest')).toHaveCount(1)
+  await expect(thumbnailsBy(page)).toHaveCount(1)
+  const rows = (await (await request.get('/api/images')).json()).filter(
+    (image: { guestId: string }) => fixtureGuests.includes(image.guestId)
+  )
+  expect(
+    rows.map((image: { uploadedBy: string }) => image.uploadedBy).sort()
+  ).toEqual(['SecondTest', 'WeddingTest'])
 })
 
 test('a guest uploads photos that are stored, shown in the gallery, and persist after reload', async ({
@@ -200,46 +376,70 @@ test('files that are not photos are refused while the rest of the batch uploads'
   expect(saved).toHaveLength(1)
 })
 
-test('a failed upload is visible and does not report success', async ({
+test('the upload button works from the keyboard', async ({ page }) => {
+  await login(page)
+  const upload = page.getByRole('button', { name: 'upload', exact: true })
+  await page.keyboard.press('Tab')
+  await expect(upload).toBeFocused()
+  const chooser = page.waitForEvent('filechooser')
+  await page.keyboard.press('Enter')
+  await (
+    await chooser
+  ).setFiles({ name: 'photo.png', mimeType: 'image/png', buffer: png(0x50) })
+  await expect(
+    page.getByText('successfully uploaded 1 photo!', { exact: true })
+  ).toBeVisible()
+  await expect(thumbnailsBy(page)).toHaveCount(1)
+})
+
+test('a storage outage fails the upload visibly, records nothing, and a retry succeeds', async ({
   page
 }) => {
-  await page.route('**/api/photos', (route) =>
-    route.fulfill({
-      status: 500,
-      json: { error: 'failed to handle this photo, please try again' }
-    })
-  )
   await login(page)
-  await page.locator('input[type=file]').setInputFiles({
-    name: 'photo.png',
-    mimeType: 'image/png',
-    buffer: png(0x60)
-  })
+  await setService('storage', 'down')
+  const photo = { name: 'photo.png', mimeType: 'image/png', buffer: png(0x60) }
+  await page.locator('input[type=file]').setInputFiles(photo)
   await expect(
     page.getByText('1 photo could not be uploaded', { exact: true })
   ).toBeVisible()
-  await expect(page.getByText(/successfully uploaded/)).toHaveCount(0)
-  await page.reload()
   await expect(
-    page.getByRole('img', { name: 'uploaded by weddingtest', exact: true })
-  ).toHaveCount(0)
+    page.getByText('photo.png: failed to handle this photo, please try again')
+  ).toBeVisible()
+  await expect(page.getByText(/successfully uploaded/)).toHaveCount(0)
+  expect(await savedRows()).toHaveLength(0)
+
+  await setService('storage', 'up')
+  await page.locator('input[type=file]').setInputFiles(photo)
+  await expect(
+    page.getByText('successfully uploaded 1 photo!', { exact: true })
+  ).toBeVisible()
+  await expect(thumbnailsBy(page)).toHaveCount(1)
+  expect(await savedRows()).toHaveLength(1)
+  await page.reload()
+  await expect(thumbnailsBy(page)).toHaveCount(1)
 })
 
-test('gallery failures offer a retry which loads saved photos', async ({
+test('a database outage shows a gallery error, fails health checks, and try again recovers', async ({
   page,
   request
 }) => {
   expect((await uploadPhoto(request, png(0x70))).status()).toBe(201)
-  await page.route('**/api/images', (route) =>
-    route.fulfill({ status: 500, json: { error: 'Failed to fetch images' } })
-  )
   await login(page)
+  await expect(thumbnailsBy(page)).toHaveCount(1)
+
+  await setService('database', 'down')
+  expect((await request.get('/healthz')).status()).toBe(503)
+  await page.reload()
   await expect(page.getByRole('alert')).toContainText('failed to load images')
-  await page.unroute('**/api/images')
-  await page.getByRole('button', { name: 'try again' }).click()
-  await expect(
-    page.getByRole('img', { name: 'uploaded by weddingtest', exact: true })
-  ).toHaveCount(1)
+  await expect(thumbnailsBy(page)).toHaveCount(0)
+
+  await setService('database', 'up')
+  await retryAfterOutage(
+    () => page.getByRole('button', { name: 'try again' }).click(),
+    () => expect(thumbnailsBy(page)).toHaveCount(1, { timeout: 2_000 })
+  )
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect((await request.get('/healthz')).status()).toBe(200)
 })
 
 test('server routes reject invalid inputs, unknown guests and outside photo links', async ({
@@ -250,6 +450,24 @@ test('server routes reject invalid inputs, unknown guests and outside photo link
       400
     )
   }
+  const notJson = await request.post('/api/guest/validate', {
+    headers: { 'Content-Type': 'application/json' },
+    data: 'not json'
+  })
+  expect(notJson.status()).toBe(400)
+  const unknown = await request.post('/api/guest/validate', {
+    data: { forename: 'UnknownWeddingTest' }
+  })
+  expect(unknown.status()).toBe(404)
+  const crossSite = await request.post('/api/photos', {
+    data: png(0x80),
+    headers: {
+      'Content-Type': 'image/png',
+      'X-Guest-Id': guestId,
+      'Sec-Fetch-Site': 'cross-site'
+    }
+  })
+  expect(crossSite.status()).toBe(403)
   expect(
     (
       await uploadPhoto(

@@ -37,17 +37,24 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      - name: Start disposable photo storage
-        run: ./start-storage.sh
+      # bun run test starts its own disposable Garage, so the storage tests
+      # always run, and fails if any test is skipped or missing.
       - name: Typecheck, build, test and check formatting
-        env:
-          TEST_S3_ENDPOINT: http://127.0.0.1:3900
         run: |
           bun install --frozen-lockfile
           bun run typecheck
+          bun run test:hygiene
           bun run build
           bun run test
           bun run format:check
+      - name: Save unit test report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          include-hidden-files: true
+          name: unit-test-report
+          retention-days: 7
+          path: .artifacts/unit/
       # The unit tests leave the database empty, and /healthz needs the schema.
       - name: Migrate the database for the production image
         run: bun run db:migrate
@@ -94,9 +101,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Install dependencies
         run: HUSKY=0 bun install --frozen-lockfile
       - name: Install Chromium
@@ -115,5 +122,5 @@ jobs:
           retention-days: 7
           path: |
             playwright-report/
-            .artifacts/tanstack-migration/test-results/
+            .artifacts/e2e/
             artifacts/e2e-ci/
