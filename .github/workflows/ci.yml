@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   check:
+    name: Check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -78,7 +79,7 @@ jobs:
           grep -qi "^x-wedding-picture-uploader-revision: $GITHUB_SHA" <<<"$response"
 
   e2e:
-    name: E2E tests
+    name: E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
