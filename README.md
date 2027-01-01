@@ -6,7 +6,7 @@ Guests continue to enter their first name, which is matched against the existing
 
 ## Local development
 
-Use Bun **1.4.5**, matching `.bun-version`, CI, and the Dockerfile.
+Use Bun **1.5.0**, matching `.bun-version`, CI, and the Dockerfile.
 
 ```sh
 bun install --frozen-lockfile
@@ -77,7 +77,13 @@ docker build -t wedding-picture-uploader .
 docker run --rm -p 3000:3000 --env-file .env wedding-picture-uploader
 ```
 
-Run database baselining/migrations once from a checkout with development dependencies before deploying the new application image. Startup does not change the database. Keep using the existing PostgreSQL infrastructure.
+## Production releases
+
+The Release workflow runs CI on main, publishes native arm64 and amd64 images to GHCR and attests the combined digest. The Production environment must restrict deployments to the main branch. It holds only `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` and `DEPLOY_WEBHOOK_SECRET`. Set the repository variable `DEPLOY_ENABLED=true` once the receiver and host are ready. Unset it to suspend deployment while keeping builds enabled.
+
+The workflow checks Cloudflare Access and the receiver's signature validation at `https://deploy-wedding-photos.kylescudder.co.uk/hooks/wedding-picture-uploader` before sending the signed digest, revision and temporary read-only registry token. Success requires Herman to acknowledge that exact image and revision and `https://photos.thescudders.org/healthz` to report the healthy revision.
+
+Herman's deploy-core verifies provenance, backs up PostgreSQL and runs `bun scripts/migrate.ts` in the candidate image with a separate owner connection. It uses the same Drizzle journal as `db:migrate`. Baseline legacy databases once before adoption. App startup never migrates. Keep migrations backwards compatible because rolling back the web image does not undo schema changes. The web process retains its restricted role and private Garage storage.
 
 ## Verification
 

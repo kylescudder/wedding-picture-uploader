@@ -56,14 +56,13 @@ jobs:
           name: unit-test-report
           retention-days: 7
           path: .artifacts/unit/
-      # The unit tests leave the database empty, and /healthz needs the schema.
-      - name: Migrate the database for the production image
-        run: bun run db:migrate
-        env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
       - name: Build and start production image
         run: |
           docker build -t wedding-picture-uploader:ci --build-arg WEDDING_PICTURE_UPLOADER_REVISION="$GITHUB_SHA" .
+          # The unit tests leave the database empty. Exercise the exact image
+          # migration command that deploy-core runs before switching the app.
+          docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            -e DATABASE_URL="$TEST_DATABASE_URL" wedding-picture-uploader:ci bun scripts/migrate.ts
           trap 'docker logs wedding-picture-uploader-ci; docker rm -f wedding-picture-uploader-ci' EXIT
           docker run -d --name wedding-picture-uploader-ci --network host \
             -e DATABASE_URL="$TEST_DATABASE_URL" \
