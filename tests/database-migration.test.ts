@@ -64,8 +64,12 @@ test('existing guests and photos survive adopting migrations and repeated migrat
   expect(baseline.exitCode, baseline.output).toBe(0)
   const repeatedBaseline = await runScript('db:baseline')
   expect(repeatedBaseline.exitCode, repeatedBaseline.output).toBe(0)
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const migrated = await runScript('db:migrate')
+  for (const command of [
+    'db:migrate',
+    'scripts/migrate.ts',
+    'scripts/migrate.ts'
+  ]) {
+    const migrated = await runScript(command)
     expect(migrated.exitCode, migrated.output).toBe(0)
   }
   expect(Array.from(await sql`SELECT forename FROM guest`)).toEqual([
